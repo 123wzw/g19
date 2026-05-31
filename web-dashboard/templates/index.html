@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>坦克大战 - 战绩统计</title>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1>🎮 坦克大战 - 战绩统计系统</h1>
+            <p class="subtitle">实时查看玩家历史战绩与数据分析</p>
+        </header>
+
+        <div class="main-content">
+            <div class="sidebar">
+                <div class="panel">
+                    <h2>📊 排行榜</h2>
+                    <div class="sort-buttons">
+                        <button class="sort-btn active" data-sort="kills">击杀数</button>
+                        <button class="sort-btn" data-sort="kd">K/D</button>
+                        <button class="sort-btn" data-sort="win_rate">胜率</button>
+                        <button class="sort-btn" data-sort="hit_rate">命中率</button>
+                    </div>
+                    <div id="leaderboard" class="leaderboard">
+                        <div class="loading">加载中...</div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2>👥 玩家列表</h2>
+                    <div class="search-box">
+                        <input type="text" id="playerSearch" placeholder="搜索玩家...">
+                    </div>
+                    <div id="playerList" class="player-list">
+                        <div class="loading">加载中...</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="content">
+                <div id="playerInfo" class="panel player-info" style="display: none;">
+                    <div class="player-header">
+                        <div class="player-avatar" id="playerAvatar">?</div>
+                        <div class="player-details">
+                            <h2 id="playerName">玩家名</h2>
+                            <p id="playerId">ID: -</p>
+                        </div>
+                    </div>
+                    <div class="stats-summary">
+                        <div class="stat-item">
+                            <span class="stat-value" id="totalGames">0</span>
+                            <span class="stat-label">总场次</span>
+                        </div>
+                        <div class="stat-item win">
+                            <span class="stat-value" id="winRate">0%</span>
+                            <span class="stat-label">胜率</span>
+                        </div>
+                        <div class="stat-item kill">
+                            <span class="stat-value" id="totalKills">0</span>
+                            <span class="stat-label">总击杀</span>
+                        </div>
+                        <div class="stat-item kd">
+                            <span class="stat-value" id="kdRatio">0</span>
+                            <span class="stat-label">K/D</span>
+                        </div>
+                        <div class="stat-item hit">
+                            <span class="stat-value" id="hitRate">0%</span>
+                            <span class="stat-label">命中率</span>
+                        </div>
+                        <div class="stat-item survival">
+                            <span class="stat-value" id="avgSurvival">0s</span>
+                            <span class="stat-label">平均存活</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="charts-grid">
+                    <div class="panel chart-panel">
+                        <h2>🎯 综合能力雷达图</h2>
+                        <div id="radarChart" class="chart"></div>
+                    </div>
+
+                    <div class="panel chart-panel">
+                        <h2>📈 击杀率趋势图 <small style="font-size:0.6em;color:#888;">（点击数据点可反查该局射击日志）</small></h2>
+                        <div id="trendChart" class="chart"></div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2>🕹️ 最近战绩</h2>
+                    <div id="recentGames" class="recent-games">
+                        <p class="placeholder">请选择一个玩家查看详细战绩</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="gameDetailModal" class="modal" onclick="if(event.target===this)closeGameDetail()">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2>📊 战绩反查</h2>
+                    <button class="modal-close" onclick="closeGameDetail()">&times;</button>
+                </div>
+                <div id="gameDetailContent" class="modal-body">
+                </div>
+            </div>
+        </div>
+
+        <footer class="footer">
+            <p>坦克大战战绩统计系统 | C++ Boost.Asio + Unity + Python Flask + SQLite + ECharts</p>
+        </footer>
+    </div>
+
+    <script>
+        const API_BASE = 'http://localhost:5000/api';
+        let currentPlayerId = null;
+        let radarChart = null;
+        let trendChart = null;
+        let currentTrendData = null;
+
+        document.addEventListener('DOMContentLoaded', () => {
+            loadLeaderboard('kills');
+            loadPlayers();
+            initCharts();
+
+            document.querySelectorAll('.sort-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    document.querySelectorAll('.sort-btn').forEach(b => b.classList.remove('active'));
+                    btn.classList.add('active');
+                    loadLeaderboard(btn.dataset.sort);
+                });
+            });
+
+            document.getElementById('playerSearch').addEventListener('input', filterPlayers);
+        });
+
+        function initCharts() {
+            radarChart = echarts.init(document.getElementById('radarChart'));
+            trendChart = echarts.init(document.getElementById('trendChart'));
+
+            window.addEventListener('resize', () => {
+                radarChart.resize();
+                trendChart.resize();
+            });
+        }
+
+        async function loadLeaderboard(sortBy) {
+            try {
+                const response = await fetch(`${API_BASE}/leaderboard?sort=${sortBy}&limit=10`);
+                const data = await response.json();
+                
+                const container = document.getElementById('leaderboard');
+                if (data.length === 0) {
+                    container.innerHTML = '<p class="placeholder">暂无数据</p>';
+                    return;
+                }
+
+                let html = '';
+                data.forEach((player, index) => {
+                    const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `#${index + 1}`;
+                    html += `
+                        <div class="leaderboard-item" onclick="selectPlayer('${player.player_id}')">
+                            <span class="rank">${medal}</span>
+                            <span class="name">${player.player_name}</span>
+                            <span class="score">${player.total_kills}杀 / ${player.kd_ratio}KD</span>
+                        </div>
+                    `;
+                });
+                container.innerHTML = html;
+            } catch (e) {
+                console.error('Failed to load leaderboard:', e);
+            }
+        }
+
+        async function loadPlayers() {
+            try {
+                const response = await fetch(`${API_BASE}/players`);
+                const data = await response.json();
+                
+                const container = document.getElementById('playerList');
+                container.innerHTML = '';
+                container.dataset.players = JSON.stringify(data);
+                
+                if (data.length === 0) {
+                    container.innerHTML = '<p class="placeholder">暂无玩家数据</p>';
+                    return;
+                }
+
+                renderPlayers(data);
+            } catch (e) {
+                console.error('Failed to load players:', e);
+            }
+        }
+
+        function renderPlayers(players) {
+            const container = document.getElementById('playerList');
+            let html = '';
+            players.forEach(player => {
+                html += `
+                    <div class="player-item" onclick="selectPlayer('${player.player_id}')">
+                        <span class="player-dot"></span>
+                        <span>${player.player_name}</span>
+                    </div>
+                `;
+            });
+            container.innerHTML = html;
+        }
+
+        function filterPlayers(e) {
+            const search = e.target.value.toLowerCase();
+            const players = JSON.parse(document.getElementById('playerList').dataset.players || '[]');
+            const filtered = players.filter(p => 
+                p.player_name.toLowerCase().includes(search) || 
+                p.player_id.toLowerCase().includes(search)
+            );
+            renderPlayers(filtered);
+        }
+
+        async function selectPlayer(playerId) {
+            currentPlayerId = playerId;
+            
+            try {
+                const [stats, radar, trend] = await Promise.all([
+                    fetch(`${API_BASE}/player/${playerId}/stats`).then(r => r.json()),
+                    fetch(`${API_BASE}/player/${playerId}/radar`).then(r => r.json()),
+                    fetch(`${API_BASE}/player/${playerId}/trend`).then(r => r.json())
+                ]);
+
+                updatePlayerInfo(stats);
+                updateRadarChart(radar);
+                updateTrendChart(trend);
+                updateRecentGames(stats.recent_games);
+
+                document.getElementById('playerInfo').style.display = 'block';
+            } catch (e) {
+                console.error('Failed to load player data:', e);
+            }
+        }
+
+        function updatePlayerInfo(stats) {
+            document.getElementById('playerAvatar').textContent = stats.player_name.charAt(0).toUpperCase();
+            document.getElementById('playerName').textContent = stats.player_name;
+            document.getElementById('playerId').textContent = `ID: ${stats.player_id}`;
+            document.getElementById('totalGames').textContent = stats.total_games;
+            document.getElementById('winRate').textContent = stats.win_rate + '%';
+            document.getElementById('totalKills').textContent = stats.total_kills;
+            document.getElementById('kdRatio').textContent = stats.kd_ratio;
+            document.getElementById('hitRate').textContent = stats.hit_rate + '%';
+            document.getElementById('avgSurvival').textContent = stats.avg_survival_time + 's';
+        }
+
+        function updateRadarChart(data) {
+            const option = {
+                tooltip: {
+                    trigger: 'item'
+                },
+                radar: {
+                    indicator: data.indicators,
+                    shape: 'polygon',
+                    splitNumber: 4,
+                    axisName: {
+                        color: '#333',
+                        fontSize: 13
+                    },
+                    splitLine: {
+                        lineStyle: {
+                            color: 'rgba(100, 100, 100, 0.3)'
+                        }
+                    },
+                    splitArea: {
+                        show: true,
+                        areaStyle: {
+                            color: ['rgba(100, 149, 237, 0.1)', 'rgba(100, 149, 237, 0.2)']
+                        }
+                    }
+                },
+                series: [{
+                    type: 'radar',
+                    data: [{
+                        value: data.values,
+                        name: '能力值',
+                        areaStyle: {
+                            color: 'rgba(100, 149, 237, 0.4)'
+                        },
+                        lineStyle: {
+                            color: '#4a90d9',
+                            width: 2
+                        },
+                        itemStyle: {
+                            color: '#4a90d9'
+                        }
+                    }]
+                }]
+            };
+            radarChart.setOption(option);
+        }
+
+        function updateTrendChart(data) {
+            currentTrendData = data;
+            const option = {
+                tooltip: {
+                    trigger: 'axis',
+                    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+                    borderColor: '#ddd',
+                    borderWidth: 1,
+                    textStyle: { color: '#333' }
+                },
+                legend: {
+                    data: ['K/D 比率', '命中率 %', '胜率 %'],
+                    top: 0
+                },
+                grid: {
+                    left: '3%', right: '4%', bottom: '3%', top: '15%',
+                    containLabel: true
+                },
+                xAxis: {
+                    type: 'category',
+                    boundaryGap: false,
+                    data: data.labels,
+                    axisLine: { lineStyle: { color: '#ddd' } }
+                },
+                yAxis: {
+                    type: 'value',
+                    axisLine: { lineStyle: { color: '#ddd' } },
+                    splitLine: { lineStyle: { color: 'rgba(100, 100, 100, 0.1)' } }
+                },
+                series: [
+                    {
+                        name: 'K/D 比率', type: 'line', smooth: true, data: data.kill_rates,
+                        lineStyle: { color: '#e74c3c', width: 3 },
+                        itemStyle: { color: '#e74c3c' },
+                        areaStyle: { color: 'rgba(231, 76, 60, 0.1)' }
+                    },
+                    {
+                        name: '命中率 %', type: 'line', smooth: true, data: data.hit_rates,
+                        lineStyle: { color: '#2ecc71', width: 3 },
+                        itemStyle: { color: '#2ecc71' },
+                        areaStyle: { color: 'rgba(46, 204, 113, 0.1)' }
+                    },
+                    {
+                        name: '胜率 %', type: 'line', smooth: true, data: data.win_rates,
+                        lineStyle: { color: '#f39c12', width: 3 },
+                        itemStyle: { color: '#f39c12' },
+                        areaStyle: { color: 'rgba(243, 156, 18, 0.1)' }
+                    }
+                ]
+            };
+            trendChart.setOption(option);
+            trendChart.off('click');
+            trendChart.on('click', function(params) {
+                if (params.componentType === 'series' && data.room_ids && data.room_ids[params.dataIndex]) {
+                    const roomId = data.room_ids[params.dataIndex];
+                    const gameNum = params.dataIndex + 1;
+                    showGameDetail(roomId, gameNum);
+                }
+            });
+        }
+
+        function updateRecentGames(games) {
+            const container = document.getElementById('recentGames');
+            if (!games || games.length === 0) {
+                container.innerHTML = '<p class="placeholder">暂无战绩数据</p>';
+                return;
+            }
+
+            let html = '<table class="games-table"><thead><tr><th>时间</th><th>击杀</th><th>死亡</th><th>命中</th><th>射击</th><th>存活时间</th><th>结果</th></tr></thead><tbody>';
+            
+            games.forEach(game => {
+                const hitRate = game.shots_fired > 0 ? Math.round(game.hits / game.shots_fired * 100) : 0;
+                const resultClass = game.winner ? 'win' : 'lose';
+                const resultText = game.winner ? '胜利' : '失败';
+                
+                html += `
+                    <tr class="${resultClass}">
+                        <td>${game.game_time}</td>
+                        <td class="kill">${game.kills}</td>
+                        <td class="death">${game.deaths}</td>
+                        <td>${hitRate}%</td>
+                        <td>${game.shots_fired}</td>
+                        <td>${Math.round(game.survival_time)}s</td>
+                        <td><span class="result-badge ${resultClass}">${resultText}</span></td>
+                    </tr>
+                `;
+            });
+            
+            html += '</tbody></table>';
+            container.innerHTML = html;
+        }
+
+        async function showGameDetail(roomId, gameNum) {
+            try {
+                const resp = await fetch(`${API_BASE}/game_detail/${roomId}`);
+                const detail = await resp.json();
+
+                const modal = document.getElementById('gameDetailModal');
+                const content = document.getElementById('gameDetailContent');
+
+                let html = `<h3>房间: ${roomId}${gameNum ? ' (第' + gameNum + '局)' : ''}</h3>`;
+
+                if (detail.game_stats && detail.game_stats.length > 0) {
+                    html += '<h4>玩家统计</h4><table class="games-table"><thead><tr><th>玩家</th><th>击杀</th><th>死亡</th><th>射击</th><th>命中</th><th>命中率</th><th>存活</th><th>结果</th></tr></thead><tbody>';
+                    detail.game_stats.forEach(s => {
+                        const hr = s.shots_fired > 0 ? Math.round(s.hits / s.shots_fired * 100) : 0;
+                        const rc = s.winner ? 'win' : 'lose';
+                        html += `<tr class="${rc}"><td>${s.player_name}</td><td class="kill">${s.kills}</td><td class="death">${s.deaths}</td><td>${s.shots_fired}</td><td>${s.hits}</td><td>${hr}%</td><td>${Math.round(s.survival_time)}s</td><td><span class="result-badge ${rc}">${s.winner ? '胜' : '败'}</span></td></tr>`;
+                    });
+                    html += '</tbody></table>';
+                }
+
+                if (detail.shoot_logs && detail.shoot_logs.length > 0) {
+                    html += '<h4>射击日志</h4><table class="games-table"><thead><tr><th>时间</th><th>事件</th><th>射击者</th><th>目标</th><th>伤害</th><th>剩余HP</th></tr></thead><tbody>';
+                    detail.shoot_logs.forEach(log => {
+                        const evtLabel = {shoot: '🔫 射击', hit: '🎯 命中', kill: '💀 击杀'}[log.event_type] || log.event_type;
+                        const evtClass = log.event_type === 'kill' ? 'kill' : (log.event_type === 'hit' ? 'hit' : '');
+                        html += `<tr><td>${log.game_time_offset.toFixed(1)}s</td><td class="${evtClass}">${evtLabel}</td><td>${log.shooter_id}</td><td>${log.target_id || '-'}</td><td>${log.damage || '-'}</td><td>${log.remaining_health !== undefined && log.remaining_health !== null ? log.remaining_health : '-'}</td></tr>`;
+                    });
+                    html += '</tbody></table>';
+                }
+
+                if (detail.replay) {
+                    html += `<div class="replay-info"><h4>📹 回放信息</h4><p>帧数: ${detail.replay.frame_count} | 事件数: ${detail.replay.event_count} | 时长: ${detail.replay.game_duration.toFixed(1)}s</p></div>`;
+                }
+
+                content.innerHTML = html;
+                modal.style.display = 'flex';
+            } catch (e) {
+                console.error('Failed to load game detail:', e);
+            }
+        }
+
+        function closeGameDetail() {
+            document.getElementById('gameDetailModal').style.display = 'none';
+        }
+    </script>
+</body>
+</html>
